@@ -45,7 +45,7 @@ def build(out,rows,examples,repo):
         block(f,.49,'Why the two maps differ','For untargeted attacks I use the true logit, so the mask highlights support for the correct class. For targeted attacks I use the true logit minus the target logit. This highlights features that favor the source over its competitor. Decreasing the margin can help the target, but another class can still win. The optimization therefore uses target cross-entropy directly.')
         block(f,.325,'Perturbation update','Each image starts with the same uniform random perturbation across conditions, bounded by 2/255 per channel. Ten projected sign steps of 0.5/255 maximize true-label cross-entropy or minimize target cross-entropy. Each step bounds the perturbation and clips the masked RGB input to [0,1] before normalization. One binary mask covers all channels. Only the final prediction counts.')
         block(f,.16,'Reproducibility','Seed 0. Course references include Week 3 on PGD and Self-Study 2, sections 4.1-4.2. Grad-CAM follows Selvaraju et al. (2017).')
-        f.text(.075,.079,repo or 'Repository link pending',size=9,color=BLUE)
+        f.text(.075,.079,repo or 'https://github.com/erenharley/ee48012-sparse-adversarial-attacks',size=9,color=BLUE)
         pdf.savefig(f)
         plt.close(f)
         f = page(2,'Mask learning and success rates')

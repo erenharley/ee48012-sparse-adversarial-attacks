@@ -4,12 +4,12 @@ CIFAR-10, clean ResNet-18, PyTorch. Run from the repository root on a CUDA GPU. 
 
 ## Run
 
-Install with `python -m pip install -r requirements.txt`. Replace OWNER with the GitHub username.
+Install with `python -m pip install -r requirements.txt`.
 
-- Train a new model and generate all outputs: `python experiment.py --train --repo https://github.com/OWNER/ee48012-sparse-adversarial-attacks`
-- Reuse the saved model: `python experiment.py --checkpoint clean.pt --repo https://github.com/OWNER/ee48012-sparse-adversarial-attacks`
+- Train a new model and generate all outputs: `python experiment.py --train --repo https://github.com/erenharley/ee48012-sparse-adversarial-attacks`
+- Reuse the saved model: `python experiment.py --checkpoint clean.pt --repo https://github.com/erenharley/ee48012-sparse-adversarial-attacks`
 
-Alternatively open EE48012.ipynb in Google Colab with a GPU, enter the repository URL and run all cells. The notebook embeds both scripts, so no clone or private token is required. Download results.zip and save clean.pt separately before the runtime expires. An interrupted training run must restart. Never commit the dataset or weights.
+Alternatively open EE48012.ipynb in Google Colab with a GPU, run all cells with the included repository URL. The notebook embeds both scripts, so no clone or private token is required. Download results.zip and save clean.pt separately before the runtime expires. An interrupted training run must restart. Never commit the dataset or weights.
 
 ## Outputs
 

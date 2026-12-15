@@ -165,7 +165,7 @@ if __name__=='__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--checkpoint',type=Path,default=Path('clean.pt'))
     parser.add_argument('--train',action='store_true')
-    parser.add_argument('--repo',default='')
+    parser.add_argument('--repo',default='https://github.com/erenharley/ee48012-sparse-adversarial-attacks')
     args = parser.parse_args()
     torch.manual_seed(0)
     net = Classifier().to(DEVICE)

@@ -1,11 +1,47 @@
 """Sparse masks on the CIFAR-10 test split, EE 48012."""
-import argparse, csv, math
+import csv, math
 from pathlib import Path
 import torch
 from torch import nn
 import torch.nn.functional as F
 from torchvision import datasets, transforms as T, models
 from report import build
+import time, zipfile, hashlib
+from tqdm.auto import tqdm
+REPO = "https://github.com/erenharley/ee48012-sparse-adversarial-attacks"
+
+def save(obj,path):
+    """Finish writing before replacing the last valid file."""
+    tmp = path.with_suffix('.partial')
+    torch.save(obj,tmp)
+    tmp.replace(path)
+
+
+def recover(folder,prefix):
+    """Try the newest of two rotating snapshots, then the previous one."""
+    paths = sorted(folder.glob(prefix+'-?.pt'),key=lambda p:p.stat().st_mtime,reverse=True)
+    for p in paths:
+        try:
+            return torch.load(p,weights_only=True,map_location='cpu')
+        except Exception as e:
+            print('Unreadable snapshot',p,e,flush=True)
+    if paths:
+        raise RuntimeError('No readable snapshot. Preserve files and retry Drive mount.')
+    return None
+
+
+def duration(sec):
+    """Convert measured wall time to a readable ETA."""
+    return f'{int(sec)//60}m {int(sec)%60:02d}s'
+
+
+def log(folder,msg):
+    """Print immediately and keep a persistent text log."""
+    line = time.strftime('%H:%M:%S UTC ',time.gmtime())+msg
+    print(line,flush=True)
+    with (folder/'progress.log').open('a') as f:
+        print(line,file=f)
+
 
 EPS = 2/255
 STEPS = 10
@@ -31,7 +67,7 @@ def loader(train):
     """Keep test examples in dataset order."""
     ops = [T.RandomCrop(32,padding=4),T.RandomHorizontalFlip()] if train else []
     ds = datasets.CIFAR10('data',train=train,download=True,transform=T.Compose(ops+[T.ToTensor()]))
-    return torch.utils.data.DataLoader(ds,128 if train else 64,shuffle=train)
+    return torch.utils.data.DataLoader(ds,128 if train else 64,shuffle=train,num_workers=2,pin_memory=True,persistent_workers=False)
 
 
 def train_clean(model,path):
@@ -40,17 +76,56 @@ def train_clean(model,path):
         raise FileExistsError(path)
     data = loader(True)
     opt = torch.optim.SGD(model.parameters(),lr=.1,momentum=.9,weight_decay=.0005)
-    for epoch in range(100):
+    folder = path.parent
+    state = recover(folder,'training')
+    start,history = 0,[]
+    if state:
+        model.load_state_dict(state['model'])
+        opt.load_state_dict(state['optimizer'])
+        start,history = state['epoch'],state['history']
+        torch.set_rng_state(state['cpu'])
+        torch.cuda.set_rng_state(state['gpu'])
+        del state
+    model.train()
+    log(folder,f'Training from {start}/100 completed epochs on {torch.cuda.get_device_name()}')
+    clock = time.monotonic()
+    for epoch in range(start,100):
+        torch.manual_seed(epoch)
+        loss_sum = correct = total = 0
+        bar = tqdm(total=len(data),desc=f'Epoch {epoch+1}/100',leave=False,mininterval=1)
+
         for i,(x,y) in enumerate(data):
             t = epoch+i/len(data)
             opt.param_groups[0]['lr'] = .1*((i+1)/len(data) if epoch==0 else
                                              .5*(1+math.cos(math.pi*(t-1)/99)))
             opt.zero_grad(set_to_none=True)
-            loss = F.cross_entropy(model(x.to(DEVICE)),y.to(DEVICE))
+            y = y.to(DEVICE,non_blocking=True)
+            logits = model(x.to(DEVICE,non_blocking=True))
+            loss = F.cross_entropy(logits,y)
             loss.backward()
             opt.step()
-        print('Epoch',epoch+1,'last loss',loss.item(),flush=True)
-    torch.save(model.net.state_dict(),path)
+            loss_sum += loss.detach()*len(y)
+            correct += (logits.detach().argmax(1)==y).sum()
+            total += len(y)
+            bar.update()
+            if i%40==0 or i+1==len(data):
+                avg = loss_sum.item()/total
+                if not math.isfinite(avg):
+                    raise FloatingPointError('Non-finite loss. Last completed snapshot preserved.')
+                bar.set_postfix(loss=f'{avg:.4f}',acc=f'{100*correct.item()/total:.2f}%')
+        bar.close()
+        done = epoch+1
+        acc = 100*correct.item()/total
+        history.append([done,avg,acc,opt.param_groups[0]['lr']])
+        save(dict(epoch=done,history=history,model=model.state_dict(),optimizer=opt.state_dict(),
+                  cpu=torch.get_rng_state(),gpu=torch.cuda.get_rng_state()),folder/f'training-{done%2}.pt')
+        with (folder/'training.csv').open('w',newline='') as f:
+            w=csv.writer(f)
+            w.writerow(['epoch','mean_loss','train_accuracy_pct','lr'])
+            w.writerows(history)
+        eta=(time.monotonic()-clock)*(100-done)/(done-start)
+        log(folder,f'Epoch {done:3}/100 | loss {avg:.4f} | train {acc:.2f}% | training ETA {duration(eta)} | saved')
+    save(model.net.state_dict(),path)
 
 
 def restore(model,path):
@@ -122,7 +197,19 @@ def evaluate(model,out,repo):
     model.eval().requires_grad_(False)
     rows, examples = [], []
     seen = 0
-    for X,Y in loader(False):
+    key_id=hashlib.sha256((out/'clean.pt').read_bytes()).hexdigest()
+    state=recover(out,'evaluation')
+    if state and state['model_id']==key_id:
+        seen,rows,examples=state['seen'],state['rows'],state['examples']
+        torch.cuda.set_rng_state(state['gpu'])
+    start=seen
+    log(out,f'Evaluation: {seen}/10000 images complete, 16 conditions per eligible image')
+    data=loader(False)
+    clock=time.monotonic()
+    bar=tqdm(total=10000,initial=seen,desc='Evaluating all 16 conditions',unit='img')
+    for idx,(X,Y) in enumerate(data):
+        if idx*64 < start:
+            continue
         X,Y = X.to(DEVICE),Y.to(DEVICE)
         ok = model(X).argmax(1)==Y
         ids = ok.nonzero().flatten().tolist()
@@ -149,10 +236,17 @@ def evaluate(model,out,repo):
                     pictures[key] = m[:n].cpu()
                     for row,h in zip(batch,hit.tolist()):
                         row[key] = int(h)
-        examples.extend([{**{key:v[i].numpy() for key,v in pictures.items()},
+        examples.extend([{**{key:v[i].clone() for key,v in pictures.items()},
                           'index':batch[i]['index'],'y':batch[i]['y']} for i in range(n)])
         rows.extend(batch)
-        print(seen,'/ 10000',flush=True)
+        bar.update(len(Y))
+        if (idx+1)%5==0 or seen==10000:
+            save(dict(model_id=key_id,seen=seen,rows=rows,examples=examples,
+                      gpu=torch.cuda.get_rng_state()),out/f'evaluation-{((idx+1)//5)%2}.pt')
+            eta=(time.monotonic()-clock)*(10000-seen)/(seen-start)
+            log(out,f'Evaluation {seen}/10000 | clean accuracy {100*len(rows)/seen:.2f}% | ETA {duration(eta)}')
+    bar.close()
+    examples=[{k:(v.numpy() if torch.is_tensor(v) else v) for k,v in ex.items()} for ex in examples]
     assert seen==10000 and len(examples)==5
     with (out/'outcomes.csv').open('w',newline='') as f:
         writer = csv.DictWriter(f,fieldnames=list(rows[0]))
@@ -161,16 +255,44 @@ def evaluate(model,out,repo):
     build(out,rows,examples,repo)
 
 
+
+def run(folder):
+    """Train or resume, evaluate, then verify and package outputs."""
+    folder=Path(folder)
+    folder.mkdir(exist_ok=True,parents=True)
+    if not torch.cuda.is_available():
+        raise RuntimeError('Choose a GPU runtime before running this notebook.')
+    torch.manual_seed(0)
+    net=Classifier().cuda()
+    path=folder/'clean.pt'
+    log(folder,'GPU self-test started')
+    net.eval().requires_grad_(False)
+    x=torch.rand(2,3,32,32,device=DEVICE)
+    y=net(x).argmax(1)
+    for j,h in enumerate(maps(net,x,y)):
+        for k in (256,512):
+            for learn in (False,True):
+                attack(net,x,y,j,k,h,torch.empty_like(x).uniform_(-EPS,EPS),learn)
+    net.requires_grad_(True)
+    log(folder,'Self-test passed. Loading CIFAR-10 or restoring model.')
+    if not path.exists():
+        train_clean(net,path)
+    restore(net,path)
+    torch.manual_seed(0)
+    evaluate(net,folder,REPO)
+    names=['report.pdf','asr.csv','outcomes.csv','figure1.png','figure2.png','progress.log']
+    if (folder/'training.csv').exists():
+        names.append('training.csv')
+    assert len(list(csv.DictReader((folder/'asr.csv').read_text().splitlines())))==16
+    assert (folder/'report.pdf').read_bytes().startswith(b'%PDF')
+    with zipfile.ZipFile(folder/'results.zip','w',zipfile.ZIP_DEFLATED) as archive:
+        for name in names:
+            archive.write(folder/name,name)
+    with zipfile.ZipFile(folder/'results.zip') as archive:
+        assert archive.testzip() is None
+    log(folder,'Finished. Results saved in '+str(folder))
+    print((folder/'asr.csv').read_text())
+
+
 if __name__=='__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--checkpoint',type=Path,default=Path('clean.pt'))
-    parser.add_argument('--train',action='store_true')
-    parser.add_argument('--repo',default='https://github.com/erenharley/ee48012-sparse-adversarial-attacks')
-    args = parser.parse_args()
-    torch.manual_seed(0)
-    net = Classifier().to(DEVICE)
-    if args.train:
-        train_clean(net,args.checkpoint)
-    restore(net,args.checkpoint)
-    torch.manual_seed(0)
-    evaluate(net,Path('.'),args.repo)
+    run('EE48012_run_v2')

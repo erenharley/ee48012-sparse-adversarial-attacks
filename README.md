@@ -3,7 +3,7 @@
 Eren Sean Harley, 36054. Graded Assignment 1. The recorded A100 run classified 9,497 of 10,000 clean test images correctly. All 16 attack conditions use those same images. Learning from Grad-CAM yielded the highest success rate for each objective and budget.
 
 ## Run on Colab
-Upload EE48012.ipynb to a GPU runtime and run all cells. The notebook embeds experiment.py and report.py. Authorize your own Drive to persist checkpoints in MyDrive/EE48012_run_v2. Use the same folder to resume or an empty one to retrain. Only load trusted checkpoints. The final cell downloads results.zip.
+Run all cells in `EE48012.ipynb` on a GPU runtime to generate `results.zip`. The notebook embeds `experiment.py` and `report.py`.
 
 ## Run locally
 Use Python with CUDA-enabled PyTorch and matching torchvision. From the project root run:
@@ -31,7 +31,7 @@ This checks the recorded counts, adds the GitHub hyperlink and computes the pair
 | Paired comparisons, page 5 | python paired.py recorded |
 | Five-page submission from recorded outputs | python finalize.py recorded |
 
-The submission archive contains recorded/ and the final PDF. The repository provides the source, recorded ASR summary and training history. The original clean.pt stays in Drive. Numerical results can vary across devices and library versions.
+The submission archive contains recorded/ and the final PDF. The repository provides the source, recorded ASR summary and training history. Numerical results can vary across devices and library versions.
 
 ## Interpretation
 U is untargeted and T requires the exact next CIFAR-10 label modulo ten. The number is the pixel budget. R and C are fixed random and Grad-CAM masks. LR and LC learn from those respective initializations. All methods use the same starting perturbation per image, ten steps of 0.5/255 and a maximum channel change of 2/255. Only binary masks are scored. The input layer normalizes RGB after clipping. See Self-Study 2 sections 4.1-4.2, Week 3 and Selvaraju et al. (ICCV 2017).
